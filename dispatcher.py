@@ -20,7 +20,6 @@ LIVE_STATES = (WRONG_MODE, READY, PAUSED)
 WRONG_MAP = "wrongmap"
 
 QUEUE_CAP = 300
-HOLD_SECONDS = 120.0
 BEAT_STALE_SECONDS = 3.0
 # A solo pause menu freezes script time, so a quiet beat only ends the match after this long.
 MATCH_END_SECONDS = 20.0
@@ -198,8 +197,6 @@ class Dispatcher:
         self._transition(state, restarted)
         if state == READY:
             self._progress(ack, now)
-        else:
-            self._expire(now)
         self._prune_timers(now)
 
     def _poll(self, now):
@@ -313,20 +310,6 @@ class Dispatcher:
             self._pending = None
             self._timers.clear()
         self._log("%s Dropped %d gifts." % (reason, dropped))
-
-    def _expire(self, now):
-        expired = []
-        with self._lock:
-            kept = deque()
-            for item in self._queue:
-                if now - item.received_at > HOLD_SECONDS:
-                    expired.append(item)
-                else:
-                    kept.append(item)
-            if expired:
-                self._queue = kept
-        for item in expired:
-            self._log("Expired %s after waiting %ds for a live match." % (describe(item), HOLD_SECONDS))
 
     def _progress(self, ack, now):
         with self._lock:

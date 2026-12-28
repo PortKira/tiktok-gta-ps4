@@ -1,13 +1,11 @@
 """TikTok LIVE gift listener. Only ConnectEvent, DisconnectEvent and GiftEvent are handled."""
 
 import asyncio
-import os
 import threading
 import time
 
 import gifts
 
-SIGN_HOST = "api.eulerstream.com"
 OFFLINE_RETRY = 30
 RATE_LIMIT_FLOOR = 60
 RATE_LIMIT_DEFAULT = 600
@@ -128,9 +126,8 @@ class GiftListener:
     on_log(text). Callbacks run on the listener thread.
     """
 
-    def __init__(self, username, session, on_gift, on_status, on_log):
+    def __init__(self, username, on_gift, on_status, on_log):
         self._username = username
-        self._session = session
         self._on_gift = on_gift
         self._on_status = on_status
         self._on_log = on_log
@@ -181,7 +178,7 @@ class GiftListener:
         while not self._stop.is_set():
             name = self._username()
             if not name:
-                self._on_status("Type your TikTok in the login card, then turn the listener on.", "bad")
+                self._on_status("Type your TikTok name, then turn the listener on.", "bad")
                 return
             retry = self._attempt(name)
             if retry is None:
@@ -212,7 +209,7 @@ class GiftListener:
             self._on_status("TikTok listener did not load: %r" % exc, "bad")
             return None
         client = TikTokLiveClient(unique_id=name)
-        self._use_session(client)
+        self._on_log("Gift listener is joining as a guest.")
 
         @client.on(ConnectEvent)
         async def on_connect(_event):
@@ -247,20 +244,6 @@ class GiftListener:
         finally:
             self._loop, self._client = None, None
             self._close(loop, client)
-
-    def _use_session(self, _client):
-        """Join the live as a public viewer.
-
-        Attaching the LIVE Studio host session to this client makes TikTok kill the
-        gift socket on that same account's stream. Listening to another live with
-        that session can look fine, which is why swapping accounts seemed to work.
-        """
-        cookies = self._session()
-        if cookies.get("sessionid") and cookies.get("tt-target-idc"):
-            # Keep Euler aware a Studio login exists on this PC, but do not put the
-            # host session on the webcast client.
-            os.environ["WHITELIST_AUTHENTICATED_SESSION_ID_HOST"] = SIGN_HOST
-        self._on_log("Gift listener is joining as a viewer.")
 
     @staticmethod
     def _close(loop, client):

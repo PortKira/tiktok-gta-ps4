@@ -9,6 +9,8 @@ GoldHEN FTP needs to be running. Load sends Velora from PortKira and removes the
 4. Close GTA and start it again. Velora reads the script when the game starts.
 5. Gifts land once Los Santos is up and the match card says live.
 
+Type your TikTok name and turn the gift listener on. It joins your live as a guest.
+
 Unload puts Velora's stats script back. Velora stays loaded.
 
 Rose drops a car beside you. Galaxy warps you across the map. The other gifts are Los Santos

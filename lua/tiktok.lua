@@ -12,10 +12,8 @@ local beat = 0
 local frames = 0
 local ready = false
 
-local godUntil = 0
 local ghostUntil = 0
 local darkUntil = 0
-local fakeUntil = 0
 local clock = 0
 
 local function trim(s)
@@ -108,8 +106,9 @@ local function warp(x, y, z)
     Native.SET_ENTITY_COORDS(ride(), x, y, z, false, false, false, true)
 end
 
-local function placeCar(name, model, putInside)
+local function placeCar(name, model, putInside, far)
     local x, y, z = offset(3.2, 5.5, 0.6)
+    if far then x, y, z = offset(0.0, 14.0, 1.0) end
     local heading = Native.GET_ENTITY_HEADING(ped())
     local veh = Native.CREATE_VEHICLE(model, x, y, z, heading, true, false)
     if veh and veh ~= 0 then
@@ -127,7 +126,7 @@ local function placeCar(name, model, putInside)
     Native.SET_MODEL_AS_NO_LONGER_NEEDED(model)
 end
 
-local function spawnCar(name, putInside)
+local function spawnCar(name, putInside, far)
     local model = hash(name)
     if not Native.IS_MODEL_IN_CDIMAGE(model) or not Native.IS_MODEL_A_VEHICLE(model) then
         say("~r~That car is not on this game.")
@@ -135,10 +134,10 @@ local function spawnCar(name, putInside)
     end
     Native.REQUEST_MODEL(model)
     if Native.HAS_MODEL_LOADED(model) then
-        placeCar(name, model, putInside)
+        placeCar(name, model, putInside, far)
         return
     end
-    pendingCar = {name = name, model = model, inside = putInside, tries = 0}
+    pendingCar = {name = name, model = model, inside = putInside, far = far, tries = 0}
     say("~y~Loading " .. name .. ".")
 end
 
@@ -149,7 +148,7 @@ local function tickCar()
     if Native.HAS_MODEL_LOADED(pendingCar.model) then
         local job = pendingCar
         pendingCar = nil
-        placeCar(job.name, job.model, job.inside)
+        placeCar(job.name, job.model, job.inside, job.far)
     elseif pendingCar.tries > 240 then
         say("~r~That car did not load.")
         pendingCar = nil
@@ -172,6 +171,181 @@ local function spawnPedAt(name, dx, dy, hostile)
     end
     return made
 end
+
+-- Bosses and creatures that hunt the player. Models load across frames.
+local Foes = {queue = {}, live = {}, nextCheck = 0, max = 24}
+
+function Foes.model(kind)
+    for i = 1, #kind.models do
+        local model = hash(kind.models[i])
+        if Native.IS_MODEL_IN_CDIMAGE(model) then return model end
+    end
+    return nil
+end
+
+function Foes.hunt(foe)
+    local me = ped()
+    Native.TASK_COMBAT_PED(foe, me, 0, 16)
+    Native.SET_PED_KEEP_TASK(foe, true)
+end
+
+function Foes.release(foe)
+    if Native.DOES_ENTITY_EXIST(foe) then
+        Native.SET_ENTITY_AS_MISSION_ENTITY(foe, false, false)
+    end
+end
+
+function Foes.make(kind, model, index, total)
+    local me = ped()
+    local angle = (index / total) * 6.2832 + math.random() * 0.6
+    local dist = kind.dist + math.random() * 3.0
+    local x, y, z = offset(math.cos(angle) * dist, math.sin(angle) * dist, 0.0)
+    local heading = Native.GET_ENTITY_HEADING(me)
+    local foe = Native.CREATE_PED(1, model, x, y, z, heading, true, false)
+    if not foe or foe == 0 then return end
+    Native.SET_ENTITY_AS_MISSION_ENTITY(foe, true, true)
+    Native.SET_PED_DEFAULT_COMPONENT_VARIATION(foe)
+
+    local hate = hash("HATE_PLAYER")
+    local mine = Native.GET_PED_RELATIONSHIP_GROUP_HASH(me)
+    Native.SET_PED_RELATIONSHIP_GROUP_HASH(foe, hate)
+    Native.SET_RELATIONSHIP_BETWEEN_GROUPS(5, hate, mine)
+    Native.SET_RELATIONSHIP_BETWEEN_GROUPS(0, hate, hate)
+    Native.SET_PED_AS_ENEMY(foe, true)
+
+    Native.SET_ENTITY_MAX_HEALTH(foe, kind.health)
+    Native.SET_PED_MAX_HEALTH(foe, kind.health)
+    Native.SET_ENTITY_HEALTH(foe, kind.health, 0)
+    Native.SET_PED_ARMOUR(foe, kind.armour or 0)
+
+    if kind.weapons then
+        local weapon = hash(pick(kind.weapons))
+        Native.GIVE_WEAPON_TO_PED(foe, weapon, 9999, false, true)
+        Native.SET_CURRENT_PED_WEAPON(foe, weapon, true)
+        Native.SET_PED_DROPS_WEAPONS_WHEN_DEAD(foe, kind.drops == true)
+    end
+
+    Native.SET_PED_COMBAT_ATTRIBUTES(foe, 46, true)
+    Native.SET_PED_COMBAT_ATTRIBUTES(foe, 5, true)
+    Native.SET_PED_COMBAT_ATTRIBUTES(foe, 58, true)
+    Native.SET_PED_COMBAT_ATTRIBUTES(foe, 0, kind.cover == true)
+    Native.SET_PED_COMBAT_ABILITY(foe, 2)
+    Native.SET_PED_COMBAT_MOVEMENT(foe, kind.rush and 3 or 2)
+    Native.SET_PED_COMBAT_RANGE(foe, kind.range or 1)
+    Native.SET_PED_ACCURACY(foe, kind.accuracy or 20)
+    Native.SET_PED_FLEE_ATTRIBUTES(foe, 0, false)
+    Native.SET_PED_ALERTNESS(foe, 3)
+    Native.SET_PED_SEEING_RANGE(foe, 150.0)
+    Native.SET_PED_HEARING_RANGE(foe, 150.0)
+    Native.SET_PED_CAN_EVASIVE_DIVE(foe, false)
+    Native.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(foe, true)
+
+    if kind.boss then
+        Native.SET_PED_SUFFERS_CRITICAL_HITS(foe, false)
+        Native.SET_PED_CAN_RAGDOLL(foe, false)
+        Native.SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(foe, false)
+        Native.SET_PED_SHOOT_RATE(foe, 300)
+        Native.SET_PED_FIRING_PATTERN(foe, hash("FIRING_PATTERN_FULL_AUTO"))
+        local blip = Native.ADD_BLIP_FOR_ENTITY(foe)
+        if blip and blip ~= 0 then
+            Native.SET_BLIP_COLOUR(blip, 1)
+            Native.SET_BLIP_SCALE(blip, 1.2)
+        end
+    end
+
+    Foes.hunt(foe)
+    Foes.live[#Foes.live + 1] = {ped = foe, born = clock, boss = kind.boss}
+    while #Foes.live > Foes.max do
+        local old = table.remove(Foes.live, 1)
+        if Native.DOES_ENTITY_EXIST(old.ped) then
+            Native.SET_ENTITY_HEALTH(old.ped, 0, 0)
+        end
+        Foes.release(old.ped)
+    end
+end
+
+function Foes.send(kind)
+    local model = Foes.model(kind)
+    if not model then
+        say("~r~That enemy is not on this game.")
+        return
+    end
+    Native.REQUEST_MODEL(model)
+    Foes.queue[#Foes.queue + 1] = {kind = kind, model = model, tries = 0}
+    say(kind.line)
+end
+
+function Foes.tick()
+    local i = 1
+    while i <= #Foes.queue do
+        local job = Foes.queue[i]
+        job.tries = job.tries + 1
+        Native.REQUEST_MODEL(job.model)
+        if Native.HAS_MODEL_LOADED(job.model) then
+            table.remove(Foes.queue, i)
+            for n = 1, job.kind.count do
+                Foes.make(job.kind, job.model, n, job.kind.count)
+            end
+            Native.SET_MODEL_AS_NO_LONGER_NEEDED(job.model)
+        elseif job.tries > 240 then
+            table.remove(Foes.queue, i)
+            say("~r~That enemy did not load.")
+        else
+            i = i + 1
+        end
+    end
+
+    if clock < Foes.nextCheck or #Foes.live == 0 then return end
+    Foes.nextCheck = clock + 2
+    local me = ped()
+    local mx, my = pos()
+    local kept = {}
+    for n = 1, #Foes.live do
+        local entry = Foes.live[n]
+        local foe = entry.ped
+        if Native.DOES_ENTITY_EXIST(foe) then
+            local fx, fy = xyz(Native.GET_ENTITY_COORDS(foe, true))
+            local dx, dy = fx - mx, fy - my
+            if Native.IS_ENTITY_DEAD(foe, true) then
+                if entry.boss then say("~g~Boss down.") end
+                Foes.release(foe)
+            elseif dx * dx + dy * dy > 40000 or clock - entry.born > 180 then
+                Native.SET_ENTITY_HEALTH(foe, 0, 0)
+                Foes.release(foe)
+            else
+                if not Native.IS_PED_IN_COMBAT(foe, me) then Foes.hunt(foe) end
+                kept[#kept + 1] = entry
+            end
+        end
+    end
+    Foes.live = kept
+end
+
+Foes.juggernaut = {
+    models = {"u_m_y_juggernaut_01", "s_m_y_blackops_01"}, count = 1, dist = 16.0,
+    health = 3000, armour = 200, weapons = {"WEAPON_MINIGUN"}, drops = true,
+    accuracy = 15, range = 1, boss = true, line = "~r~A juggernaut boss is coming for you.",
+}
+Foes.imporage = {
+    models = {"u_m_y_imporage", "u_m_y_rsranger_01", "s_m_y_swat_01"}, count = 1, dist = 16.0,
+    health = 2500, armour = 200, weapons = {"WEAPON_ASSAULTSHOTGUN"}, drops = true,
+    accuracy = 30, range = 0, rush = true, boss = true, line = "~r~Impotent Rage is charging you with an assault shotgun.",
+}
+Foes.zombies = {
+    models = {"u_m_y_zombie_01", "a_m_m_tramp_01"}, count = 6, dist = 10.0,
+    health = 250, weapons = {"WEAPON_KNIFE", "WEAPON_BAT", "WEAPON_CROWBAR", "WEAPON_HAMMER"},
+    rush = true, range = 0, line = "~o~A zombie horde is closing in.",
+}
+Foes.lions = {
+    models = {"a_c_mtlion", "a_c_rottweiler"}, count = 3, dist = 12.0,
+    health = 300, rush = true, range = 0,
+    line = "~o~Mountain lions are hunting you.",
+}
+Foes.aliens = {
+    models = {"s_m_m_movalien_01", "s_m_m_movspace_01"}, count = 4, dist = 14.0,
+    health = 400, armour = 50, weapons = {"WEAPON_APPISTOL", "WEAPON_MICROSMG"},
+    accuracy = 25, range = 1, cover = true, line = "~p~Aliens have landed and want you.",
+}
 
 local function giveGun(name, ammo)
     local weapon = hash(name)
@@ -236,27 +410,16 @@ local function giftGalaxy()
 end
 
 local function giftPerk()
-    godUntil = clock + 15
-    Native.SET_PLAYER_INVINCIBLE(player(), true)
-    Native.SET_ENTITY_INVINCIBLE(ped(), true)
-    say("~g~God mode, 15 seconds.")
+    Foes.send(Foes.juggernaut)
 end
 
 local function giftBonus()
-    Velora.GiveMoney(25000)
-    say("~g~+$25,000.")
+    local rides = {"rhino", "buzzard", "insurgent", "savage", "crusader", "valkyrie", "annihilator"}
+    spawnCar(pick(rides), false, true)
 end
 
 local function giftRevive()
-    local me = ped()
-    local x, y, z = pos()
-    if Native.IS_ENTITY_DEAD(me, true) then
-        Native.NETWORK_RESURRECT_LOCAL_PLAYER(x, y, z, Native.GET_ENTITY_HEADING(me), true, false, false, 0, 0)
-    end
-    Native.REVIVE_INJURED_PED(ped())
-    Native.CLEAR_PED_TASKS_IMMEDIATELY(ped())
-    Native.SET_ENTITY_HEALTH(ped(), 200, 0)
-    say("~g~Back up.")
+    Foes.send(Foes.zombies)
 end
 
 local function giftAmmo()
@@ -284,8 +447,7 @@ local function giftKillall()
 end
 
 local function giftThief()
-    Native.NETWORK_SPENT_CASH_DROP(5000, false, false)
-    say("~y~$5,000 gone.")
+    Foes.send(Foes.imporage)
 end
 
 local function giftTeleport()
@@ -329,8 +491,7 @@ local function giftBlackout()
 end
 
 local function giftDrunk()
-    Native.SET_PED_TO_RAGDOLL(ped(), 4000, 4000, 0, false, false, false)
-    say("~y~You ate the pavement.")
+    Foes.send(Foes.lions)
 end
 
 local function giftTwister()
@@ -340,11 +501,7 @@ local function giftTwister()
 end
 
 local function giftFakeout()
-    fakeUntil = clock + 10
-    Native.SET_MAX_WANTED_LEVEL(5)
-    Native.SET_PLAYER_WANTED_LEVEL(player(), 5, false)
-    Native.SET_PLAYER_WANTED_LEVEL_NOW(player(), false)
-    say("~r~Five stars. It will not last.")
+    Foes.send(Foes.aliens)
 end
 
 local function giftSwap()
@@ -393,7 +550,6 @@ local function giftYeet()
 end
 
 local function giftGlass()
-    fakeUntil = 0
     Native.SET_PLAYER_WANTED_LEVEL(player(), 0, false)
     Native.CLEAR_PLAYER_WANTED_LEVEL(player())
     say("~g~Wanted level cleared.")
@@ -450,12 +606,6 @@ local RUN = {
 
 local function tick()
     clock = clock + 0.016
-    if godUntil > 0 and clock >= godUntil then
-        godUntil = 0
-        Native.SET_PLAYER_INVINCIBLE(player(), false)
-        Native.SET_ENTITY_INVINCIBLE(ped(), false)
-        say("~y~God mode over.")
-    end
     if ghostUntil > 0 and clock >= ghostUntil then
         ghostUntil = 0
         Native.SET_ENTITY_VISIBLE(ped(), true, false)
@@ -464,11 +614,6 @@ local function tick()
         darkUntil = 0
         Native.SET_ARTIFICIAL_LIGHTS_STATE(false)
         Native.SET_WEATHER_TYPE_NOW_PERSIST("CLEAR")
-    end
-    if fakeUntil > 0 and clock >= fakeUntil then
-        fakeUntil = 0
-        Native.CLEAR_PLAYER_WANTED_LEVEL(player())
-        say("~g~Stars dropped.")
     end
 end
 
@@ -489,6 +634,7 @@ function TikTokGift()
     if Native ~= nil then
         tick()
         tickCar()
+        pcall(Foes.tick)
     end
     beat = beat + 1
     frames = frames + 1

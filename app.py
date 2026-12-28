@@ -147,7 +147,7 @@ class App(tk.Tk):
         self.dispatcher = dispatch.Dispatcher()
         self.dispatcher.set_mode(self.loaded)
         self.dispatcher.add_listener(self._on_dispatch)
-        self.listener = GiftListener(tiktok_login.username, tiktok_login.session, self._on_tiktok_gift,
+        self.listener = GiftListener(tiktok_login.username, self._on_tiktok_gift,
                                      lambda text, level: self.post("listener", text, level),
                                      lambda text: self.post("log", text))
         overlay_server.set_source(self._overlay_state)
@@ -388,20 +388,16 @@ class App(tk.Tk):
         self.log.configure(state="disabled")
 
     def _build_status(self, parent):
-        card = self._panel(parent, "TikTok login")
+        card = self._panel(parent, "TikTok name")
         self.profile = tk.Entry(card, bg=FIELD, fg=CREAM, insertbackground=CREAM, relief="flat",
                                 font=("Segoe UI", 12))
-        self.profile.pack(fill="x", padx=14, pady=(4, 8), ipady=6)
+        self.profile.pack(fill="x", padx=14, pady=(4, 12), ipady=6)
         saved = tiktok_login.username()
         if saved:
             self.profile.insert(0, saved)
         self._profile_saved = saved
         self.profile.bind("<Return>", self._save_profile)
         self.profile.bind("<FocusOut>", self._save_profile)
-        self.login_value = tk.Label(card, text="Checking.", bg=PANEL, fg=WAIT, justify="left", anchor="w",
-                                    font=("Segoe UI", 11), wraplength=360)
-        self.login_value.pack(anchor="w", padx=14, pady=(0, 8))
-        self._button(card, "Find login again", self.find_login).pack(fill="x", padx=14, pady=(0, 12))
         card = self._panel(parent, "Gift listener")
         row = tk.Frame(card, bg=PANEL)
         row.pack(fill="x", padx=14, pady=(0, 12))
@@ -437,8 +433,6 @@ class App(tk.Tk):
     def _boot(self):
         self.dispatcher.start()
         threading.Thread(target=self._start_overlay, name="overlay-link", daemon=True).start()
-        text, level = tiktok_login.status()
-        self.post("login", text, level)
 
     def _start_overlay(self):
         port = overlay_server.start()
@@ -484,15 +478,12 @@ class App(tk.Tk):
                 self.after(DRAIN_MS, self._drain)
 
     def _handle(self, kind, payload):
-        labels = {"login": self.login_value}
         if kind == "log":
             self._append(payload[0])
         elif kind == "link":
             self._show_link(payload[0])
         elif kind == "listener":
             self._show_listener(payload[0], payload[1])
-        elif kind in labels:
-            self._set(labels[kind], payload[0], LEVELS.get(payload[1], WAIT))
         elif kind == "loader":
             self._loader_done(*payload)
 
@@ -511,6 +502,7 @@ class App(tk.Tk):
     def toggle_listener(self):
         self.listener_on = not self.listener_on
         if self.listener_on:
+            self._save_profile()
             self.listener.start()
             self._set(self.listener_value, "Connecting.", WAIT)
             self._paint_listener_button(False)
@@ -685,11 +677,6 @@ class App(tk.Tk):
             self.post("log", note)
         else:
             self.post("log", "TikTok name cleared.")
-
-    def find_login(self):
-        self._set(self.login_value, "Looking on this PC.", WAIT)
-        threading.Thread(target=lambda: self.post("login", *tiktok_login.refresh_from_studio()),
-                         name="login", daemon=True).start()
 
     def copy_link(self):
         url = self.link.get().strip()

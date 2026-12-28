@@ -71,6 +71,24 @@ class LoaderTests(unittest.TestCase):
         self.assertIsNone(gifts.from_tiktok("Candy Cane"))
         self.assertIsNone(gifts.from_tiktok("Snowman"))
 
+    def test_enemy_and_spawn_gifts(self):
+        mode = modes.los_santos()
+        expected = {
+            "bonus": "Military vehicle beside you",
+            "perk": "Juggernaut boss",
+            "revive": "Zombie horde",
+            "drunk": "Mountain lion pack",
+            "fakeout": "Alien invasion",
+            "thief": "Impotent Rage boss",
+        }
+        for key, text in expected.items():
+            self.assertEqual(mode.effect_for(key).effect, text)
+            self.assertEqual(mode.seconds_for(key), 0)
+        with open(tg_loader.SCRIPT, "r", encoding="utf-8") as handle:
+            script = handle.read()
+        for gone in ("GiveMoney", "godUntil", "fakeUntil", "NETWORK_RESURRECT_LOCAL_PLAYER", "NETWORK_SPENT_CASH_DROP"):
+            self.assertNotIn(gone, script)
+
     def test_every_gift_has_an_effect(self):
         mode = modes.los_santos()
         self.assertEqual(mode.mode_id, "gta")
@@ -81,6 +99,12 @@ class LoaderTests(unittest.TestCase):
 
 
 class AppTests(unittest.TestCase):
+    def test_no_tiktok_login(self):
+        import tiktok_login
+        self.assertFalse(hasattr(app.App, "find_login"))
+        self.assertFalse(hasattr(tiktok_login, "refresh_from_studio"))
+        self.assertFalse(hasattr(tiktok_login, "session"))
+
     def test_load_is_allowed_while_live(self):
         self.assertIsNone(app.load_guard(dispatch.READY))
         self.assertIsNone(app.load_guard(dispatch.NO_GAME))
@@ -166,3 +190,39 @@ class DispatcherTests(unittest.TestCase):
             clock.advance(dispatch.TICK_SECONDS)
         self.assertEqual(dispatcher.snapshot()["delivered"], 1)
         self.assertEqual(tg_channel.decode(game.value)[1], gifts.BY_KEY["rose"].code)
+
+    def _live(self):
+        clock = FakeClock()
+        game = FakeGame(clock)
+        dispatcher = dispatch.Dispatcher(game.factory, game.find_pid, clock)
+        dispatcher.set_mode(modes.los_santos())
+        game.live = True
+        for _ in range(8):
+            dispatcher.tick()
+            clock.advance(dispatch.TICK_SECONDS)
+        self.assertEqual(dispatcher.state, dispatch.READY)
+        return clock, game, dispatcher
+
+    def test_waiting_gifts_never_expire(self):
+        clock = FakeClock()
+        game = FakeGame(clock)
+        game.running = False
+        dispatcher = dispatch.Dispatcher(game.factory, game.find_pid, clock)
+        dispatcher.enqueue("rose")
+        dispatcher.tick()
+        clock.advance(3600)
+        dispatcher.tick()
+        self.assertEqual(dispatcher.snapshot()["queued"], 1)
+
+    def test_live_gifts_never_expire(self):
+        clock, game, dispatcher = self._live()
+        dispatcher.enqueue("rose")
+        dispatcher.tick()
+        game.value = 0
+        dispatcher.enqueue("gg")
+        clock.advance(3600)
+        dispatcher.tick()
+        snap = dispatcher.snapshot()
+        self.assertEqual(snap["queued"], 1)
+        self.assertIsNotNone(snap["pending"])
+
