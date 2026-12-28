@@ -3,13 +3,15 @@
 
 local CMD = "/data/Velora/tiktok.cmd"
 local ACK = "/data/Velora/tiktok.ack"
-local STATE = "/data/Velora/tiktok.state"
 local MARKER = 1073741824
+-- File access on the frame loop stalls the game and crashes it after a while.
+-- Read the command file rarely, and write the ack only when a command arrives.
+local POLL_FRAMES = 60
 
 local count = 0
 local last = 0
 local beat = 0
-local frames = 0
+local frames = 30
 local ready = false
 
 local ghostUntil = 0
@@ -87,19 +89,15 @@ local function pick(list)
     return list[math.random(1, #list)]
 end
 
-local function saveState()
-    writeFile(STATE, string.format("%d %d", count, last))
-end
-
 local function loadState()
-    local raw = readFile(STATE)
-    local c, v = raw:match("^(%d+)%s+(%d+)")
+    local raw = readFile(ACK)
+    local c, v = raw:match("^TG1%s+gta%s+(%d+)%s+(%d+)")
     if c then count = tonumber(c) or 0 end
     if v then last = tonumber(v) or 0 end
 end
 
 local function writeAck()
-    writeFile(ACK, string.format("TG1 gta %d %d %d", count, last, beat))
+    writeFile(ACK, string.format("TG1 gta %d %d %d\n", count, last, beat))
 end
 
 local function warp(x, y, z)
@@ -617,41 +615,39 @@ local function tick()
     end
 end
 
-local function takeCommand()
+local function readCommand()
     local raw = readFile(CMD)
-    if raw == "" or raw == "0" then return 0 end
-    writeFile(CMD, "0")
-    return tonumber(raw) or 0
+    local digits = raw:match("^(%d+)!$")
+    return digits and tonumber(digits) or 0
 end
 
 function TikTokGift()
     if not ready then
-        loadState()
         ready = true
-        math.randomseed(beat + count + 17)
+        loadState()
+        writeAck()
+        math.randomseed(count + last % 100000 + 17)
         say("~g~TikTok GTA gifts are live.")
     end
     if Native ~= nil then
         tick()
-        tickCar()
-        pcall(Foes.tick)
+        if pendingCar then tickCar() end
+        if #Foes.queue > 0 or #Foes.live > 0 then pcall(Foes.tick) end
     end
     beat = beat + 1
     frames = frames + 1
-    local value = takeCommand()
+    if frames < POLL_FRAMES then return end
+    frames = 0
+    local value = readCommand()
     if value >= MARKER and value ~= last then
         local code = value % 64
         local fn = RUN[code]
         if fn and Native ~= nil then
-            local ok, err = pcall(fn)
+            local ok = pcall(fn)
             if not ok then say("~r~Gift failed.") end
         end
         count = count + 1
         last = value
-        saveState()
-        writeAck()
-    elseif frames >= 15 then
-        frames = 0
         writeAck()
     end
 end

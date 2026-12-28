@@ -89,6 +89,17 @@ class LoaderTests(unittest.TestCase):
         for gone in ("GiveMoney", "godUntil", "fakeUntil", "NETWORK_RESURRECT_LOCAL_PLAYER", "NETWORK_SPENT_CASH_DROP"):
             self.assertNotIn(gone, script)
 
+    def test_lua_file_access_is_rare(self):
+        with open(tg_loader.SCRIPT, "r", encoding="utf-8") as handle:
+            script = handle.read()
+        frame = script[script.index("function TikTokGift"):]
+        gate = frame.index("if frames < POLL_FRAMES then return end")
+        self.assertGreater(frame.index("readCommand()"), gate)
+        self.assertIn("local POLL_FRAMES = 60", script)
+        self.assertNotIn("tiktok.state", script)
+        self.assertNotIn("writeFile(CMD", script)
+        self.assertIsNone(gifts.BY_CODE.get(tg_channel.PING_CODE))
+
     def test_every_gift_has_an_effect(self):
         mode = modes.los_santos()
         self.assertEqual(mode.mode_id, "gta")
@@ -140,6 +151,8 @@ class FakeGame:
         self.count = 0
         self.beat = 1
         self.live = False
+        self.reads = 0
+        self.writes = 0
 
     def find_pid(self):
         return 7 if self.running else None
@@ -157,12 +170,14 @@ class FakeGame:
         return self.value
 
     def send_value(self, value):
+        self.writes += 1
         self.value = value
         self.count += 1
         self.beat += 1
         return True
 
     def ack(self):
+        self.reads += 1
         if not self.live:
             return None
         self.beat += 1
@@ -173,35 +188,53 @@ class FakeGame:
         return True
 
 
-class DispatcherTests(unittest.TestCase):
-    def test_gift_lands_when_gta_acks(self):
-        clock = FakeClock()
-        game = FakeGame(clock)
-        dispatcher = dispatch.Dispatcher(game.factory, game.find_pid, clock)
-        dispatcher.set_mode(modes.los_santos())
-        game.live = True
-        for _ in range(8):
-            dispatcher.tick()
-            clock.advance(dispatch.TICK_SECONDS)
-        self.assertEqual(dispatcher.state, dispatch.READY)
-        dispatcher.enqueue("rose")
-        for _ in range(8):
-            dispatcher.tick()
-            clock.advance(dispatch.TICK_SECONDS)
-        self.assertEqual(dispatcher.snapshot()["delivered"], 1)
-        self.assertEqual(tg_channel.decode(game.value)[1], gifts.BY_KEY["rose"].code)
+def run_for(dispatcher, clock, seconds):
+    end = clock.now + seconds
+    while clock.now < end:
+        dispatcher.tick()
+        clock.advance(dispatch.TICK_SECONDS)
 
+
+class DispatcherTests(unittest.TestCase):
     def _live(self):
         clock = FakeClock()
         game = FakeGame(clock)
         dispatcher = dispatch.Dispatcher(game.factory, game.find_pid, clock)
         dispatcher.set_mode(modes.los_santos())
         game.live = True
-        for _ in range(8):
-            dispatcher.tick()
-            clock.advance(dispatch.TICK_SECONDS)
+        run_for(dispatcher, clock, 3)
         self.assertEqual(dispatcher.state, dispatch.READY)
+        self.assertEqual(tg_channel.decode(game.value)[1], tg_channel.PING_CODE)
         return clock, game, dispatcher
+
+    def test_gift_lands_when_gta_acks(self):
+        clock, game, dispatcher = self._live()
+        dispatcher.enqueue("rose")
+        run_for(dispatcher, clock, 3)
+        self.assertEqual(dispatcher.snapshot()["delivered"], 1)
+        self.assertEqual(tg_channel.decode(game.value)[1], gifts.BY_KEY["rose"].code)
+
+    def test_idle_live_game_is_left_alone(self):
+        clock, game, dispatcher = self._live()
+        reads, writes = game.reads, game.writes
+        run_for(dispatcher, clock, 300)
+        self.assertEqual(dispatcher.state, dispatch.READY)
+        self.assertEqual((game.reads, game.writes), (reads, writes))
+
+    def test_silent_game_stays_waiting(self):
+        clock = FakeClock()
+        game = FakeGame(clock)
+        dispatcher = dispatch.Dispatcher(game.factory, game.find_pid, clock)
+        dispatcher.set_mode(modes.los_santos())
+        dispatcher.enqueue("rose")
+        run_for(dispatcher, clock, 60)
+        self.assertEqual(dispatcher.state, dispatch.LOBBY)
+        self.assertEqual(game.writes, 1)
+        self.assertLess(game.reads, 25)
+        self.assertEqual(dispatcher.snapshot()["queued"], 1)
+        game.live = True
+        run_for(dispatcher, clock, 10)
+        self.assertEqual(dispatcher.snapshot()["delivered"], 1)
 
     def test_waiting_gifts_never_expire(self):
         clock = FakeClock()
@@ -225,4 +258,3 @@ class DispatcherTests(unittest.TestCase):
         snap = dispatcher.snapshot()
         self.assertEqual(snap["queued"], 1)
         self.assertIsNotNone(snap["pending"])
-

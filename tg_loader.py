@@ -266,7 +266,9 @@ def load():
             if "function TikTokGift" not in written:
                 raise RuntimeError("The console stats.lua did not keep the gift script.")
             _upload(ftp, SCRIPT_REMOTE, script.encode("utf-8"))
-            _upload(ftp, CMD_REMOTE, b"0\n")
+            _upload(ftp, CMD_REMOTE, b"0!\n")
+            if not _download(ftp, ACK_REMOTE):
+                _upload(ftp, ACK_REMOTE, b"TG1 gta 0 0 0\n")
             _point_velora(ftp, title)
             note = _ensure_plugin_loader(ftp)
             _upload(ftp, RELOAD_REMOTE, b"1\n")

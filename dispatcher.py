@@ -20,14 +20,11 @@ LIVE_STATES = (WRONG_MODE, READY, PAUSED)
 WRONG_MAP = "wrongmap"
 
 QUEUE_CAP = 300
-BEAT_STALE_SECONDS = 3.0
-# A solo pause menu freezes script time, so a quiet beat only ends the match after this long.
-MATCH_END_SECONDS = 20.0
-ACK_WARN_SECONDS = 5.0
-TICK_SECONDS = 0.05
-PID_SCAN_SECONDS = 2.0
+ACK_WARN_SECONDS = 15.0
+TICK_SECONDS = 0.1
+PID_SCAN_SECONDS = 5.0
 ATTACH_RETRY_SECONDS = 5.0
-ACK_MISSING_RETRY_SECONDS = 1.0
+ACK_POLL_SECONDS = 1.5
 ERROR_BACKOFF_SECONDS = 1.0
 ERROR_REPEAT_SECONDS = 10.0
 
@@ -72,10 +69,11 @@ class Dispatcher:
         self._next_ack = 0.0
         self._retry_at = 0.0
         self._last_ack = None
-        self._beat = None
-        self._beat_at = None
-        self._count = None
-        self._seq = 0
+        self._ping = None
+        self._ping_at = 0.0
+        self._confirmed = False
+        self._rehandshake = False
+        self._seq = int(time.time()) % tg_channel.SEQ_LIMIT
         self._warned = False
         self._last_error = ("", 0.0)
 
@@ -92,6 +90,7 @@ class Dispatcher:
         """mode needs .mode_id, .name, .max_seconds and .seconds_for(key); None clears it."""
         with self._lock:
             self._mode = mode
+            self._rehandshake = True
 
     @property
     def state(self):
@@ -190,26 +189,49 @@ class Dispatcher:
             self._channel_error(exc, now)
 
     def _step(self, now):
-        self._poll(now)
-        ack = self._last_ack
-        restarted = self._track(ack, now)
-        state = self._evaluate(ack, now)
-        self._transition(state, restarted)
+        self._ensure_channel(now)
+        if self._channel is not None:
+            self._handshake(now)
+            self._poll(now)
+        state = self._evaluate(self._last_ack)
+        self._transition(state)
         if state == READY:
-            self._progress(ack, now)
+            self._progress(self._last_ack, now)
         self._prune_timers(now)
 
+    def _handshake(self, now):
+        """Ask the gift script once whether it is running. No heartbeat follows."""
+        with self._lock:
+            mode = self._mode
+            if self._rehandshake and self._pending is None:
+                self._rehandshake = False
+                self._confirmed = False
+                self._ping = None
+        if self._confirmed or mode is None or self._ping is not None:
+            return
+        value = self._next_code_value(tg_channel.PING_CODE, self._last_ack)
+        if not self._channel.send_value(value):
+            raise RuntimeError("write to the game failed")
+        self._ping = value
+        self._ping_at = now
+        self._next_ack = now + ACK_POLL_SECONDS
+
     def _poll(self, now):
-        self._ensure_channel(now)
-        if self._channel is None:
-            self._last_ack = None
+        with self._lock:
+            waiting = self._pending is not None
+        if not waiting and (self._confirmed or self._ping is None):
             return
         if now < self._next_ack:
             return
+        slow = not waiting and now - self._ping_at > ACK_WARN_SECONDS
+        self._next_ack = now + (PID_SCAN_SECONDS if slow else ACK_POLL_SECONDS)
         ack = self._channel.ack()
         if ack is None:
-            self._next_ack = now + ACK_MISSING_RETRY_SECONDS
+            return
         self._last_ack = ack
+        if not self._confirmed and self._ping is not None and ack.value == self._ping:
+            self._confirmed = True
+            self._ping = None
 
     def _ensure_channel(self, now):
         if self._channel is not None and not self._channel.alive():
@@ -237,6 +259,8 @@ class Dispatcher:
         self._channel = channel
         self._pid = pid
         self._next_ack = 0.0
+        self._ping = None
+        self._confirmed = False
         with self._lock:
             self._attach_error = ""
         self._log("Attached to GTA (pid %d)." % pid)
@@ -246,43 +270,18 @@ class Dispatcher:
         self._closed = channel is not None
         self._pid = None
         self._last_ack = None
-        self._beat = None
-        self._beat_at = None
-        self._count = None
+        self._ping = None
+        self._confirmed = False
         if channel is not None:
             try:
                 channel.close()
             except Exception:
                 pass
 
-    def _track(self, ack, now):
-        """Update beat freshness. Returns True if the match restarted without a stale gap."""
-        if ack is None or ack.beat is None:
-            return False
-        restarted = (self._state in LIVE_STATES and self._count is not None
-                     and ack.count < self._count)
-        if self._beat is None:
-            self._beat = ack.beat
-        elif ack.beat != self._beat:
-            self._beat = ack.beat
-            self._beat_at = now
-        self._count = ack.count
-        return restarted
-
-    def _quiet_for(self, now):
-        if self._beat_at is None:
-            return None
-        return now - self._beat_at
-
-    def _evaluate(self, ack, now):
+    def _evaluate(self, ack):
         if self._channel is None:
             return NO_GAME
-        quiet = self._quiet_for(now)
-        if ack is None or quiet is None:
-            return LOBBY
-        if quiet > BEAT_STALE_SECONDS:
-            if self._state in LIVE_STATES and quiet <= MATCH_END_SECONDS:
-                return PAUSED
+        if not self._confirmed or ack is None:
             return LOBBY
         with self._lock:
             expected = self._mode.mode_id if self._mode else None
@@ -290,13 +289,13 @@ class Dispatcher:
             return WRONG_MODE
         return READY
 
-    def _transition(self, state, restarted):
+    def _transition(self, state):
         with self._lock:
             previous = self._state
             self._state = state
             self._seen_mode = self._last_ack.mode if state in LIVE_STATES else None
         closed, self._closed = self._closed, False
-        if restarted or (previous in LIVE_STATES and state not in LIVE_STATES):
+        if previous in LIVE_STATES and state == NO_GAME:
             self._drop_all("Match ended.")
         elif closed or (previous != NO_GAME and state == NO_GAME):
             self._drop_all("GTA closed.")
@@ -338,16 +337,20 @@ class Dispatcher:
             if self._queue and self._queue[0] is item:
                 self._queue.popleft()
             self._pending = Pending(item, value, now)
+        self._next_ack = now + ACK_POLL_SECONDS
         self._warned = False
         self._log("Sent " + describe(item) + ".")
 
     def _next_value(self, item, ack):
-        code = gifts.BY_KEY[item.gift].code
+        return self._next_code_value(gifts.BY_KEY[item.gift].code, ack)
+
+    def _next_code_value(self, code, ack):
         current = self._channel.current()
+        seen = ack.value if ack is not None else None
         while True:
             self._seq += 1
             value = tg_channel.encode(self._seq, code)
-            if value != current and value != ack.value:
+            if value != current and value != seen:
                 return value
 
     def _deliver(self, item, now):
@@ -383,6 +386,8 @@ class Dispatcher:
     def _shutdown(self):
         channel = self._channel
         if channel is None:
+            if self._channel_factory is tg_channel.Channel:
+                tg_channel.close_link()
             return
         with self._lock:
             pending = self._pending

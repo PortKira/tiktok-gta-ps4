@@ -1,8 +1,10 @@
 """Gift channel between the tool and GTA on the PS4.
 
-Tool -> game: one FTP write of the gift value to /data/Velora/tiktok.cmd.
+Tool -> game: one FTP write of "<value>!" to /data/Velora/tiktok.cmd.
 Game -> tool: Velora's Lua writes /data/Velora/tiktok.ack as
-"TG1 gta <count> <last value> <beat>".
+"TG1 gta <count> <last value> <beat>" only at startup and after each command.
+
+One FTP connection is reused, and the ack is read only while a command waits.
 
 This console's GoldHEN FTP is enough. ps4debug is not required.
 PortKira keeps /data/Velora/spunky.cmd. This channel never writes that file.
@@ -13,6 +15,7 @@ from ftplib import FTP, error_perm
 import io
 import json
 import os
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,8 +29,9 @@ CODE_MASK = (1 << CODE_BITS) - 1
 SEQ_LIMIT = (0x7FFFFFFF - MARKER) >> CODE_BITS
 
 FTP_PORT = 2121
-ALIVE_SECONDS = 1.0
-ACK_CACHE_SECONDS = 0.2
+ALIVE_SECONDS = 5.0
+ACK_CACHE_SECONDS = 1.5
+PING_CODE = 63
 GTA_IDS = ("cusa00419", "cusa00411", "cusa00880", "cusa01436")
 GTA_PID = 419
 
@@ -79,12 +83,20 @@ class ChannelError(RuntimeError):
     pass
 
 
+_link = {"host": "", "ftp": None}
+_link_lock = threading.Lock()
+
+
 def _ftp(host):
     if not host:
         raise ChannelError("Set the PS4 IP first.")
     ftp = FTP()
-    ftp.connect(host, FTP_PORT, timeout=8)
-    ftp.login("anonymous", "anonymous@")
+    try:
+        ftp.connect(host, FTP_PORT, timeout=8)
+        ftp.login("anonymous", "anonymous@")
+    except Exception:
+        ftp.close()
+        raise
     return ftp
 
 
@@ -96,6 +108,40 @@ def _ftp_close(ftp):
             ftp.close()
         except Exception:
             pass
+
+
+def _drop_link():
+    ftp, _link["ftp"] = _link["ftp"], None
+    _link["host"] = ""
+    if ftp is not None:
+        _ftp_close(ftp)
+
+
+def close_link():
+    with _link_lock:
+        _drop_link()
+
+
+def _with_link(host, action):
+    """Run action on the shared FTP connection, reconnecting once if it went stale."""
+    if not host:
+        raise ChannelError("Set the PS4 IP first.")
+    with _link_lock:
+        if _link["host"] != host:
+            _drop_link()
+        reused = _link["ftp"] is not None
+        for attempt in (0, 1):
+            if _link["ftp"] is None:
+                _link["ftp"] = _ftp(host)
+                _link["host"] = host
+            try:
+                return action(_link["ftp"])
+            except error_perm:
+                raise
+            except Exception:
+                _drop_link()
+                if attempt or not reused:
+                    raise
 
 
 def _names(ftp, path):
@@ -113,48 +159,48 @@ def _names(ftp, path):
 
 def gta_open(host):
     """True when a GTA sandbox is mounted."""
-    ftp = _ftp(host)
-    try:
-        running = _names(ftp, "/mnt/sandbox/pfsmnt")
-    finally:
-        _ftp_close(ftp)
+    running = _with_link(host, lambda ftp: _names(ftp, "/mnt/sandbox/pfsmnt"))
     return any(name.startswith(game_id + "-") for name in running for game_id in GTA_IDS)
 
 
-def find_pid():
-    host = console_host()
-    if not host:
-        return None
+def _cached_pid(host):
     now = time.monotonic()
     if _cache["host"] == host and now - _cache["at"] < ALIVE_SECONDS:
         return _cache["pid"]
     try:
         pid = GTA_PID if gta_open(host) else None
     except Exception:
+        # One failed check should not end a live session.
+        misses = _cache.get("misses", 0) + 1 if _cache["host"] == host else 1
+        if misses < 3 and _cache["host"] == host and _cache["pid"]:
+            _cache.update(at=now, misses=misses)
+            return _cache["pid"]
         pid = None
-    _cache.update(host=host, pid=pid, at=now)
+    _cache.update(host=host, pid=pid, at=now, misses=0)
     return pid
 
 
+def find_pid():
+    host = console_host()
+    if not host:
+        return None
+    return _cached_pid(host)
+
+
 def _ftp_read(host, remote):
-    ftp = _ftp(host)
-    try:
+    def action(ftp):
         buf = io.BytesIO()
         try:
             ftp.retrbinary("RETR " + remote, buf.write)
         except error_perm:
             return ""
         return buf.getvalue().decode("latin-1", "replace")
-    finally:
-        _ftp_close(ftp)
+    return _with_link(host, action)
 
 
 def _ftp_write(host, remote, text):
-    ftp = _ftp(host)
-    try:
-        ftp.storbinary("STOR " + remote, io.BytesIO(text.encode("ascii")))
-    finally:
-        _ftp_close(ftp)
+    data = text.encode("ascii")
+    _with_link(host, lambda ftp: ftp.storbinary("STOR " + remote, io.BytesIO(data)))
 
 
 class Channel:
@@ -165,39 +211,29 @@ class Channel:
         if not self.host:
             raise ChannelError("Set the PS4 IP first.")
         self.pid = pid
-        self._alive_at = 0.0
-        self._alive = True
         self._value = STOCK_VALUE
         self._ack = None
         self._ack_at = 0.0
 
     def close(self):
-        return
+        close_link()
 
     def alive(self):
-        now = time.monotonic()
-        if now - self._alive_at < ALIVE_SECONDS:
-            return self._alive
-        self._alive_at = now
-        try:
-            self._alive = gta_open(self.host)
-        except Exception:
-            self._alive = False
-        return self._alive
+        return _cached_pid(self.host) == self.pid
 
     def current(self):
         return self._value
 
     def ack(self):
         now = time.monotonic()
-        if self._ack is not None and now - self._ack_at < ACK_CACHE_SECONDS:
+        if self._ack_at and now - self._ack_at < ACK_CACHE_SECONDS:
             return self._ack
+        self._ack_at = now
         try:
             text = _ftp_read(self.host, ACK_REMOTE)
         except Exception:
             return self._ack
         parsed = parse_ack(text.strip())
-        self._ack_at = now
         if parsed is not None:
             self._ack = parsed
         return self._ack
@@ -205,8 +241,9 @@ class Channel:
     def send_value(self, value):
         if not MARKER <= value <= 0x7FFFFFFF and value != STOCK_VALUE:
             raise ValueError("refusing to write %r" % value)
-        _ftp_write(self.host, CMD_REMOTE, "%d\n" % value)
+        _ftp_write(self.host, CMD_REMOTE, "%d!\n" % value)
         self._value = value
+        self._ack_at = time.monotonic()
         return True
 
     def reset(self):
