@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0);
+    color: #ffe08a;
+    font-family: Arial, sans-serif;
+  }
+  #stack {
+    position: absolute;
+    top: 18vh;
+    left: 3vw;
+    width: 340px;
+  }
+  .panel {
+    width: 100%;
+    box-sizing: border-box;
+    background: rgba(0, 0, 0, 0.72);
+    border: 3px solid rgba(255, 224, 138, 0.95);
+  }
+  #card {
+    display: none;
+    margin-bottom: 8px;
+    padding: 8px 14px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  #card.flash {
+    animation: slam 0.28s cubic-bezier(.15, 1.2, .3, 1) both;
+  }
+  @keyframes slam {
+    0% { transform: translateY(-30px) scale(1.2); }
+    62% { transform: translateY(4px) scale(1); }
+    100% { transform: translateY(0) scale(1); }
+  }
+  #card-label { font-size: 12px; font-weight: 700; letter-spacing: 1px; color: #fff4cc; }
+  #card-effect { font-size: 16px; font-weight: 700; }
+  #card-count { font-size: 22px; font-weight: 700; flex: none; }
+  #menu { padding: 10px 12px 6px; }
+  #menu-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 0 0 4px;
+  }
+  #menu h1 {
+    margin: 0;
+    font-size: 15px;
+    letter-spacing: 3px;
+    font-weight: 700;
+  }
+  #page {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    color: rgba(255, 224, 138, 0.6);
+  }
+  .gift.off { display: none; }
+  .gift {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 4px 0;
+    border-top: 1px solid rgba(255, 224, 138, 0.28);
+  }
+  .gift.on {
+    background: rgba(255, 224, 138, 0.16);
+    margin: 0 -10px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .gift img { width: 32px; height: 32px; flex: none; object-fit: contain; }
+  .gift .words { min-width: 0; }
+  .gift b.name {
+    display: block;
+    font-size: 12px;
+    letter-spacing: 0.6px;
+    color: #fff4cc;
+  }
+  .gift .effect {
+    display: block;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.15;
+  }
+  .gift .q {
+    margin-left: auto;
+    min-width: 1.4em;
+    font-size: 18px;
+    font-weight: 700;
+    text-align: right;
+    color: #fff4cc;
+  }
+  .gift .q.zero { color: rgba(255, 224, 138, 0.28); }
+</style>
+</head>
+<body>
+  <div id="stack">
+    <div id="card" class="panel">
+      <div>
+        <div id="card-label"></div>
+        <div id="card-effect"></div>
+      </div>
+      <div id="card-count"></div>
+    </div>
+    <div id="menu" class="panel">
+      <div id="menu-head">
+        <h1 id="title">TIKTOK GTA</h1>
+        <span id="page"></span>
+      </div>
+      <div id="rows"></div>
+    </div>
+  </div>
+  <script>
+    /* TZ_ICONS */
+    let snap = null;
+    let pulledAt = 0;
+    let shownKey = "";
+    let rowKeys = "";
+    // Studio's Add button waits for the page to go quiet. Do not poll until then.
+    const POLL_AFTER_MS = 10000;
+    const POLL_EVERY_MS = 1000;
+    const PAGE_SIZE = 9;
+    const PAGE_MS = 6000;
+    const DEFAULT_ROWS = window.TZ_ROWS || [];
+    const startedAt = Date.now();
+
+    function left(seconds) {
+      return Math.max(0, seconds - (Date.now() - pulledAt) / 1000);
+    }
+
+    function iconFor(row) {
+      if (window.TZ_ICONS && row.key && window.TZ_ICONS[row.key])
+        return window.TZ_ICONS[row.key];
+      return row.icon || "";
+    }
+
+    function buildRows(rows) {
+      const keys = rows.map(function (row) { return row.key + "|" + row.effect; }).join(",");
+      if (keys === rowKeys) return;
+      rowKeys = keys;
+      const box = document.getElementById("rows");
+      box.innerHTML = "";
+      rows.forEach(function (row) {
+        const el = document.createElement("div");
+        el.className = "gift";
+        el.id = "row-" + row.key;
+        const img = document.createElement("img");
+        img.src = iconFor(row);
+        img.alt = "";
+        const words = document.createElement("div");
+        words.className = "words";
+        const name = document.createElement("b");
+        name.className = "name";
+        name.textContent = row.label;
+        const effect = document.createElement("span");
+        effect.className = "effect";
+        effect.textContent = row.effect;
+        words.appendChild(name);
+        words.appendChild(effect);
+        const q = document.createElement("b");
+        q.className = "q zero";
+        q.id = "q-" + row.key;
+        el.appendChild(img);
+        el.appendChild(words);
+        el.appendChild(q);
+        box.appendChild(el);
+      });
+    }
+
+    function currentPage(count) {
+      const pages = Math.max(1, Math.ceil(count / PAGE_SIZE));
+      const page = Math.floor((Date.now() - startedAt) / PAGE_MS) % pages;
+      document.getElementById("page").textContent = pages > 1 ? (page + 1) + "/" + pages : "";
+      return page;
+    }
+
+    function paintRows(rows, activeKey) {
+      const page = currentPage(rows.length);
+      rows.forEach(function (row, index) {
+        const el = document.getElementById("row-" + row.key);
+        const q = document.getElementById("q-" + row.key);
+        if (!el || !q) return;
+        const running = left(row.remaining);
+        const shown = Math.floor(index / PAGE_SIZE) === page;
+        el.className = "gift" + (row.key === activeKey || running > 0 ? " on" : "") + (shown ? "" : " off");
+        if (row.timed && running > 0) {
+          q.textContent = Math.ceil(running) + "s" + (row.queued ? " +" + row.queued : "");
+        } else {
+          q.textContent = row.queued ? "x" + row.queued : "0";
+        }
+        q.className = "q" + (row.queued || running > 0 ? "" : " zero");
+      });
+    }
+
+    function paintCard(active) {
+      const card = document.getElementById("card");
+      if (!active) {
+        card.style.display = "none";
+        shownKey = "";
+        return;
+      }
+      card.style.display = "flex";
+      document.getElementById("card-label").textContent = active.label;
+      document.getElementById("card-effect").textContent = active.effect;
+      const running = left(active.remaining);
+      document.getElementById("card-count").textContent = running > 0 ? Math.ceil(running) : "";
+      if (active.key !== shownKey) {
+        card.classList.remove("flash");
+        void card.offsetWidth;
+        card.classList.add("flash");
+        shownKey = active.key;
+      }
+    }
+
+    function paint() {
+      if (!snap) return;
+      document.getElementById("title").textContent = snap.title;
+      buildRows(snap.rows || []);
+      const active = snap.active;
+      paintRows(snap.rows || [], active ? active.key : "");
+      paintCard(active);
+    }
+
+    async function pull() {
+      try {
+        const data = await (await fetch("/status?t=" + Date.now(), { cache: "no-store" })).json();
+        snap = data;
+        pulledAt = Date.now();
+        paint();
+      } catch (err) {}
+    }
+
+    snap = { title: "TIKTOK GTA", live: false, rows: DEFAULT_ROWS, active: null };
+    paint();
+    setTimeout(function () {
+      pull();
+      setInterval(pull, POLL_EVERY_MS);
+      setInterval(paint, 250);
+    }, POLL_AFTER_MS);
+  </script>
+</body>
+</html>
