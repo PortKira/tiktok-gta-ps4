@@ -1,6 +1,10 @@
 # TikTok GTA PS4
 
-TikTok gifts for GTA V on a jailbroken PS4. The tool talks to Velora over GoldHEN FTP.
+Download: https://github.com/PortKira/tiktok-gta-ps4/releases/latest
+
+Page: https://portkira.github.io/tiktok-gta-ps4/
+
+TikTok gifts for GTA V on a jailbroken PS4. The tool talks to Velora over GoldHEN FTP. The release zip has a blank PS4 IP and the TikTok name `yourname` as a placeholder. It does not include a login session.
 
 ## What you need
 
